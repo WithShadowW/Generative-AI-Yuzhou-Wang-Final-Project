@@ -24,8 +24,11 @@ from .config import SETTINGS
 from .ingest import query as retrieve_chunks
 from .prompts import (
     BASELINE_SYSTEM_PROMPT,
+    SMALL_TALK_SYSTEM_PROMPT,
     build_rag_system_prompt,
     build_user_message,
+    detect_language,
+    is_small_talk,
 )
 from .schema import AssistantAnswer, SourceCitation
 
@@ -105,18 +108,46 @@ def _parse_response(text: str) -> AssistantAnswer:
 
 
 # ---------------------------------------------------------------------
+# Small-talk branch
+# ---------------------------------------------------------------------
+
+def _ask_small_talk(question: str, lang: str = "en") -> AssistantAnswer:
+    """Friendly short reply for greetings / chit-chat.  No retrieval,
+    no sources, no next_steps, no escalation."""
+    prompt = (
+        SMALL_TALK_SYSTEM_PROMPT
+        + "\n\n"
+        + build_user_message(question, context_blocks=[], lang=lang)
+    )
+    raw = _call_ollama(prompt)
+    answer = _parse_response(raw)
+    # Force clean shape — even if the model went off-script
+    answer.sources = []
+    answer.next_steps = []
+    answer.escalation = None
+    answer.refused = False
+    return answer
+
+
+# ---------------------------------------------------------------------
 # Public API
 # ---------------------------------------------------------------------
 
 def ask_rag(question: str, category: Optional[str] = None) -> AssistantAnswer:
     """Answer with retrieval. `category` (optional) restricts to one doc_type."""
+    lang = detect_language(question)
+
+    # Casual greetings / chit-chat bypass retrieval entirely
+    if is_small_talk(question):
+        return _ask_small_talk(question, lang=lang)
+
     chunks = retrieve_chunks(question, top_k=SETTINGS.top_k, category=category)
     context_blocks = [_format_chunk(c) for c in chunks]
 
     prompt = (
         build_rag_system_prompt()
         + "\n\n"
-        + build_user_message(question, context_blocks)
+        + build_user_message(question, context_blocks, lang=lang)
     )
     raw = _call_ollama(prompt)
     answer = _parse_response(raw)
@@ -138,10 +169,16 @@ def ask_rag(question: str, category: Optional[str] = None) -> AssistantAnswer:
 
 def ask_baseline(question: str) -> AssistantAnswer:
     """Same model, no retrieval. The honest comparison baseline."""
+    lang = detect_language(question)
+
+    # Casual greetings / chit-chat skip the business-style prompt too
+    if is_small_talk(question):
+        return _ask_small_talk(question, lang=lang)
+
     prompt = (
         BASELINE_SYSTEM_PROMPT
         + "\n\n"
-        + build_user_message(question, context_blocks=[])
+        + build_user_message(question, context_blocks=[], lang=lang)
     )
     raw = _call_ollama(prompt)
     answer = _parse_response(raw)
